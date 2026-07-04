@@ -1,0 +1,83 @@
+#!/bin/sh
+set -eu
+
+if ! command -v dialog >/dev/null 2>&1; then
+	echo "menuconfig requires 'dialog' (ncurses)." >&2
+	echo "Install it, then run: make menuconfig" >&2
+	exit 1
+fi
+
+current="gnu"
+profile="full"
+beta_async="0"
+if [ -f config.mk ]; then
+	current_cfg=$(sed -n 's/^TOOLCHAIN[[:space:]]*:=\s*//p' config.mk | head -n1)
+	if [ -n "${current_cfg:-}" ]; then
+		current="$current_cfg"
+	fi
+	profile_cfg=$(sed -n 's/^PROFILE[[:space:]]*:=\s*//p' config.mk | head -n1)
+	if [ -n "${profile_cfg:-}" ]; then
+		profile="$profile_cfg"
+	fi
+	beta_async_cfg=$(sed -n 's/^BETA_ASYNC[[:space:]]*:=\s*//p' config.mk | head -n1)
+	if [ -n "${beta_async_cfg:-}" ]; then
+		beta_async="$beta_async_cfg"
+	fi
+fi
+
+tag_gnu=off
+tag_musl=off
+tag_diet=off
+
+case "$current" in
+	gnu) tag_gnu=on ;;
+	musl) tag_musl=on ;;
+	diet) tag_diet=on ;;
+esac
+
+choice=$(
+	dialog \
+		--clear \
+		--stdout \
+		--title "vix menuconfig" \
+		--radiolist "Select compiler/libc toolchain" 15 60 3 \
+		gnu "GCC + glibc (default GNU userspace)" "$tag_gnu" \
+		musl "musl-gcc (musl libc)" "$tag_musl" \
+		diet "diet gcc (diet libc wrapper)" "$tag_diet"
+) || exit 0
+
+profile_full=off
+profile_minimal=off
+case "$profile" in
+	full) profile_full=on ;;
+	minimal) profile_minimal=on ;;
+esac
+
+profile_choice=$(
+	dialog \
+		--clear \
+		--stdout \
+		--title "vix menuconfig" \
+		--radiolist "Select build profile" 13 60 2 \
+		full "Default feature set" "$profile_full" \
+		minimal "Smaller/low-dependency build" "$profile_minimal"
+) || exit 0
+
+beta_async_off=off
+beta_async_on=off
+case "$beta_async" in
+	1) beta_async_on=on ;;
+	*) beta_async_off=on ;;
+esac
+
+beta_async_choice=$(
+	dialog \
+		--clear \
+		--stdout \
+		--title "vix menuconfig" \
+		--radiolist "Enable beta async runtime" 12 60 2 \
+		0 "Disabled" "$beta_async_off" \
+		1 "Enabled (timers + deferred Lua callbacks)" "$beta_async_on"
+) || exit 0
+
+./configure "$choice" "--profile=$profile_choice" "--beta-async=$beta_async_choice"

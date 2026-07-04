@@ -1,0 +1,4 @@
+*.o
+vix
+config.mk
+src/build_info.h
