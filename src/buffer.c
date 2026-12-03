@@ -66,9 +66,9 @@ bool buffer_load(Buffer *b, const char *path) {
 	if (got != (size_t)n) return false;
 	b->len = got;
 	b->data[b->len] = '\0';
-	b->cursor = b->cursor > b->len ? b->len : b->cursor;
+	b->cursor = 0;
 	b->modified = false;
-	snprintf(b->path, sizeof(b->path), "%s", path);
+	if (path != b->path) snprintf(b->path, sizeof(b->path), "%s", path);
 	return true;
 }
 
@@ -79,7 +79,7 @@ bool buffer_save(Buffer *b, const char *path) {
 	fclose(f);
 	if (wrote != b->len) return false;
 	b->modified = false;
-	snprintf(b->path, sizeof(b->path), "%s", path);
+	if (path != b->path) snprintf(b->path, sizeof(b->path), "%s", path);
 	return true;
 }
 

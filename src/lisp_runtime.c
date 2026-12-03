@@ -428,6 +428,33 @@ static Value *b_editor_set_git_status(Runtime *rt, Value **args, int argc) {
 	return v_nil();
 }
 
+static Value *b_editor_set_option(Runtime *rt, Value **args, int argc) {
+	if (argc < 2) return v_bool(0);
+	char tmp_name[64];
+	const char *name = value_to_cstr(args[0], tmp_name, sizeof(tmp_name));
+	bool val = truthy(args[1]);
+	if (strcmp(name, "number") == 0 || strcmp(name, "line-numbers") == 0) {
+		rt->app->show_line_numbers = val;
+		return v_bool(1);
+	}
+	if (strcmp(name, "relativenumber") == 0 || strcmp(name, "relative-line-numbers") == 0) {
+		rt->app->relative_line_numbers = val;
+		return v_bool(1);
+	}
+	return v_bool(0);
+}
+
+static Value *b_editor_get_option(Runtime *rt, Value **args, int argc) {
+	if (argc < 1) return v_nil();
+	char tmp_name[64];
+	const char *name = value_to_cstr(args[0], tmp_name, sizeof(tmp_name));
+	if (strcmp(name, "number") == 0 || strcmp(name, "line-numbers") == 0)
+		return v_bool(rt->app->show_line_numbers);
+	if (strcmp(name, "relativenumber") == 0 || strcmp(name, "relative-line-numbers") == 0)
+		return v_bool(rt->app->relative_line_numbers);
+	return v_nil();
+}
+
 static Value *b_events_subscribe(Runtime *rt, Value **args, int argc) {
 	if (argc < 2 || !args[0] || !args[0]->s || !args[1]) return v_nil();
 	handlers_add(rt, args[0]->s, args[1]);
@@ -722,6 +749,8 @@ static void bind_builtins(Runtime *rt) {
 	env_set(rt->global, "editor-message", v_builtin(b_editor_message));
 	env_set(rt->global, "editor-command", v_builtin(b_editor_command));
 	env_set(rt->global, "editor-set-git-status", v_builtin(b_editor_set_git_status));
+	env_set(rt->global, "editor-set-option", v_builtin(b_editor_set_option));
+	env_set(rt->global, "editor-get-option", v_builtin(b_editor_get_option));
 	env_set(rt->global, "events-subscribe", v_builtin(b_events_subscribe));
 	env_set(rt->global, "events-emit", v_builtin(b_events_emit));
 	env_set(rt->global, "plugin-register", v_builtin(b_plugin_register));

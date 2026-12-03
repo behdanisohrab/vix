@@ -6,6 +6,7 @@
 
 #include "vix.h"
 
+#include "browser.h"
 #include "buffer.h"
 #include "command.h"
 #include "keymap.h"
@@ -29,11 +30,6 @@
 #define VIX_VERSION "0.1.0"
 
 static bool g_pending_g;
-typedef struct {
-	char name[512];
-	bool is_dir;
-	off_t size;
-} BrowserEntry;
 
 static bool open_generated_buffer_kind(App *app, const char *title, const char *text, BufferKind kind);
 
@@ -293,6 +289,8 @@ static bool cmd_write_quit(App *app, const char *args) { return cmd_write(app, a
 static bool cmd_write_quit_force(App *app, const char *args) { return cmd_write(app, args) ? (app->running = false, true) : false; }
 static bool cmd_set_number(App *app, const char *args) { (void)args; app->show_line_numbers = true; app_set_status(app, "set number"); return true; }
 static bool cmd_set_nonumber(App *app, const char *args) { (void)args; app->show_line_numbers = false; app_set_status(app, "set nonumber"); return true; }
+static bool cmd_set_relativenumber(App *app, const char *args) { (void)args; app->relative_line_numbers = true; app_set_status(app, "set relativenumber"); return true; }
+static bool cmd_set_norelativenumber(App *app, const char *args) { (void)args; app->relative_line_numbers = false; app_set_status(app, "set norelativenumber"); return true; }
 static bool cmd_help(App *app, const char *args) {
 	(void)args;
 	app_set_status_for(app, 12, "Vix: dd dw yy p u Ctrl-r / ? n N :ls :b N :browse :about");
@@ -424,117 +422,24 @@ static bool cmd_md(App *app, const char *args) {
 	return ok;
 }
 
-static int browser_entry_cmp(const void *a, const void *b) {
-	const BrowserEntry *ea = (const BrowserEntry *)a;
-	const BrowserEntry *eb = (const BrowserEntry *)b;
-	if (ea->is_dir != eb->is_dir) return ea->is_dir ? -1 : 1;
-	return strcmp(ea->name, eb->name);
+bool editor_open_file(App *app, const char *path) { return open_into_buffer(app, path); }
+bool editor_open_generated(App *app, const char *title, const char *text, BufferKind kind) { return open_generated_buffer_kind(app, title, text, kind); }
+void editor_switch_prev_buffer(App *app) {
+	if (app->buffer_count <= 1) {
+		app->buf.kind = BUFFER_LAUNCHER;
+		app->buf.len = 0;
+		app->buf.data[0] = '\0';
+		app->buf.cursor = 0;
+		return;
+	}
+	size_t prev = (app->buffer_index == 0) ? app->buffer_count - 1 : app->buffer_index - 1;
+	app->buffers[app->buffer_index] = app->buf;
+	app->buffer_index = prev;
+	app->buf = app->buffers[prev];
+	syntax_set_file(app->buf.path);
 }
 
-static const char *human_size(off_t size, char *buf, size_t n) {
-	static const char *u[] = {"B", "K", "M", "G", "T"};
-	double v = (double)size;
-	size_t i = 0;
-	while (v >= 1024.0 && i + 1 < (sizeof(u) / sizeof(u[0]))) {
-		v /= 1024.0;
-		i++;
-	}
-	if (i == 0) snprintf(buf, n, "%lld%s", (long long)size, u[i]);
-	else snprintf(buf, n, "%.1f%s", v, u[i]);
-	return buf;
-}
-
-static void browser_appendf(char **out, size_t *cap, size_t *len, const char *fmt, ...) {
-	for (;;) {
-		va_list ap;
-		va_start(ap, fmt);
-		int need = vsnprintf(*out + *len, *cap - *len, fmt, ap);
-		va_end(ap);
-		if (need < 0) return;
-		if (*len + (size_t)need + 1 <= *cap) {
-			*len += (size_t)need;
-			return;
-		}
-		size_t new_cap = *cap * 2;
-		if (new_cap < *cap + (size_t)need + 1) new_cap = *cap + (size_t)need + 1;
-		char *p = realloc(*out, new_cap);
-		if (!p) return;
-		*out = p;
-		*cap = new_cap;
-	}
-}
-
-static bool cmd_browse(App *app, const char *args) {
-	bool show_hidden = (app->buf.kind == BUFFER_BROWSER) ? app->buf.browser_show_hidden : false;
-	const char *path = (args && args[0]) ? args : ((app->buf.kind == BUFFER_BROWSER && app->buf.browser_root[0]) ? app->buf.browser_root : ".");
-	DIR *d = opendir(path);
-	if (!d) {
-		app_set_status(app, "browse failed: %s", path);
-		return false;
-	}
-	size_t ent_cap = 64, ent_len = 0;
-	BrowserEntry *ents = calloc(ent_cap, sizeof(*ents));
-	if (!ents) { closedir(d); return false; }
-	struct dirent *de;
-	while ((de = readdir(d))) {
-		if (strcmp(de->d_name, ".") == 0) continue;
-		if (!show_hidden && de->d_name[0] == '.') continue;
-		char full[1024];
-		struct stat st;
-		snprintf(full, sizeof(full), "%s/%s", path, de->d_name);
-		if (stat(full, &st) != 0) continue;
-		if (ent_len == ent_cap) {
-			ent_cap *= 2;
-			BrowserEntry *p = realloc(ents, ent_cap * sizeof(*ents));
-			if (!p) { free(ents); closedir(d); return false; }
-			ents = p;
-		}
-		BrowserEntry *e = &ents[ent_len++];
-		snprintf(e->name, sizeof(e->name), "%s", de->d_name);
-		e->is_dir = S_ISDIR(st.st_mode);
-		e->size = st.st_size;
-	}
-	closedir(d);
-	qsort(ents, ent_len, sizeof(*ents), browser_entry_cmp);
-
-	size_t cap = 8192, len = 0;
-	char *out = calloc(1, cap);
-	if (!out) { free(ents); return false; }
-	browser_appendf(&out, &cap, &len, "File Browser\n");
-	browser_appendf(&out, &cap, &len, "Path: %s\n", path);
-	browser_appendf(&out, &cap, &len, "Entries: %zu  Hidden: %s\n", ent_len, show_hidden ? "on" : "off");
-	browser_appendf(&out, &cap, &len, "Keys: Enter open  - parent  r refresh  . hidden  q close\n\n");
-	browser_appendf(&out, &cap, &len, "d\t..\t0\t[D] ..\n");
-	for (size_t i = 0; i < ent_len; i++) {
-		char hs[32];
-		const char *type = ents[i].is_dir ? "[D]" : "[F]";
-		browser_appendf(&out, &cap, &len, "%c\t%s\t%lld\t%-3s %-40s %8s\n",
-			ents[i].is_dir ? 'd' : 'f',
-			ents[i].name,
-			(long long)ents[i].size,
-			type,
-			ents[i].name,
-			human_size(ents[i].size, hs, sizeof(hs)));
-	}
-	free(ents);
-
-	if (!open_generated_buffer_kind(app, "[File Browser]", out, BUFFER_BROWSER)) {
-		free(out);
-		return false;
-	}
-	char *first = strstr(app->buf.data, "\nd\t..\t");
-	if (!first) first = strstr(app->buf.data, "d\t..\t");
-	if (first) {
-		size_t pos = (size_t)(first - app->buf.data);
-		if (*first == '\n') pos++;
-		app->buf.cursor = pos;
-	}
-	free(out);
-	app->buf.browser_show_hidden = show_hidden;
-	snprintf(app->buf.browser_root, sizeof(app->buf.browser_root), "%s", path);
-	app_set_status(app, "browse: Enter open, - parent, r refresh, . hidden");
-	return true;
-}
+static bool cmd_browse(App *app, const char *args) { return browser_open(app, args); }
 
 static bool register_defaults(void) {
 	return commands_register((Command){"q", "Quit", cmd_quit}) &&
@@ -553,6 +458,8 @@ static bool register_defaults(void) {
 	       commands_register((Command){"bprev", "Previous buffer", cmd_bprev}) &&
 	       commands_register((Command){"set number", "Show line numbers", cmd_set_number}) &&
 	       commands_register((Command){"set nonumber", "Hide line numbers", cmd_set_nonumber}) &&
+	       commands_register((Command){"set relativenumber", "Show relative line numbers", cmd_set_relativenumber}) &&
+	       commands_register((Command){"set norelativenumber", "Hide relative line numbers", cmd_set_norelativenumber}) &&
 	       commands_register((Command){"help", "Show quick help", cmd_help});
 }
 
@@ -647,32 +554,48 @@ static void op_yank_line(App *app) {
 	app_set_status(app, "1 line yanked");
 }
 
-static bool browser_open_current(App *app) {
-	if (app->buf.kind != BUFFER_BROWSER) return false;
-	size_t start = app->buf.cursor;
-	while (start > 0 && app->buf.data[start - 1] != '\n') start--;
-	size_t end = start;
-	while (end < app->buf.len && app->buf.data[end] != '\n') end++;
-	if (end <= start + 2) return false;
-	char type = app->buf.data[start];
-	if ((type != 'd' && type != 'f') || app->buf.data[start + 1] != '\t') return false;
-	size_t name_start = start + 2;
-	size_t name_end = name_start;
-	while (name_end < end && app->buf.data[name_end] != '\t') name_end++;
-	size_t n = name_end - name_start;
-	if (n == 0 || n >= 512) return false;
-	char name[512];
-	memcpy(name, app->buf.data + name_start, n);
-	name[n] = '\0';
-	if (strcmp(name, "..") == 0) {
-		char parent[1024];
-		snprintf(parent, sizeof(parent), "%s/..", app->buf.browser_root);
-		return cmd_browse(app, parent);
+static void op_delete_to_eol(App *app) {
+	size_t s = app->buf.cursor, e = s;
+	while (e < app->buf.len && app->buf.data[e] != '\n') e++;
+	yank_range(app, s, e);
+	delete_range(app, s, e);
+}
+
+static void op_change_word(App *app) {
+	op_delete_word(app);
+	app->mode = MODE_INSERT;
+	app_set_status_for(app, 2, "-- INSERT --");
+}
+
+static void op_change_line(App *app) {
+	size_t s = app->buf.cursor, e = app->buf.cursor;
+	while (s > 0 && app->buf.data[s - 1] != '\n') s--;
+	while (e < app->buf.len && app->buf.data[e] != '\n') e++;
+	yank_range(app, s, e);
+	delete_range(app, s, e);
+	app->mode = MODE_INSERT;
+	app_set_status_for(app, 2, "-- INSERT --");
+}
+
+static void op_change_to_eol(App *app) {
+	op_delete_to_eol(app);
+	app->mode = MODE_INSERT;
+	app_set_status_for(app, 2, "-- INSERT --");
+}
+
+static void visual_range(const App *app, size_t *out_s, size_t *out_e) {
+	size_t a = app->visual_start;
+	size_t b = app->buf.cursor;
+	if (a > b) { size_t tmp = a; a = b; b = tmp; }
+	if (app->visual_line) {
+		while (a > 0 && app->buf.data[a - 1] != '\n') a--;
+		while (b < app->buf.len && app->buf.data[b] != '\n') b++;
+		if (b < app->buf.len) b++;
+	} else if (b < app->buf.len) {
+		b = buffer_next_char_start(&app->buf, b);
 	}
-	char path[1024];
-	snprintf(path, sizeof(path), "%s/%s", app->buf.browser_root, name);
-	if (type == 'd') return cmd_browse(app, path);
-	return open_into_buffer(app, path);
+	*out_s = a;
+	*out_e = b;
 }
 
 static void process_normal(App *app, Ui *ui, int k) {
@@ -692,18 +615,33 @@ static void process_normal(App *app, Ui *ui, int k) {
 		}
 	}
 
-	if (app->buf.kind == BUFFER_BROWSER) {
-		if (k == '\r') { browser_open_current(app); return; }
-		if (k == '-') { char parent[1024]; snprintf(parent, sizeof(parent), "%s/..", app->buf.browser_root); cmd_browse(app, parent); return; }
-		if (k == 'r') { cmd_browse(app, app->buf.browser_root); return; }
-		if (k == '.') { app->buf.browser_show_hidden = !app->buf.browser_show_hidden; cmd_browse(app, app->buf.browser_root); return; }
-		if (k == 'q') { app_set_status(app, "browse closed"); return; }
+	if (browser_handle_key(app, k)) return;
+
+	if (k >= '1' && k <= '9') {
+		app->count = app->count * 10 + (k - '0');
+		if (app->count > 10000) app->count = 10000;
+		return;
 	}
+	if (k == '0' && app->count > 0) {
+		app->count = app->count * 10;
+		if (app->count > 10000) app->count = 10000;
+		return;
+	}
+
+	int n = app->count > 0 ? app->count : 1;
+	app->count = 0;
 
 	if (app->pending_d) {
 		app->pending_d = false;
-		if (k == 'd') { op_delete_line(app); return; }
-		if (k == 'w') { op_delete_word(app); return; }
+		if (k == 'd') { app->last_op = 'D'; app->last_op_count = n; for (int i = 0; i < n; i++) op_delete_line(app); return; }
+		if (k == 'w') { app->last_op = 'W'; app->last_op_count = n; for (int i = 0; i < n; i++) op_delete_word(app); return; }
+		if (k == '$') { app->last_op = '$'; app->last_op_count = 1; op_delete_to_eol(app); return; }
+	}
+	if (app->pending_c) {
+		app->pending_c = false;
+		if (k == 'c') { app->last_op = 'C'; app->last_op_count = 1; op_change_line(app); return; }
+		if (k == 'w') { app->last_op = 'c'; app->last_op_count = 1; op_change_word(app); return; }
+		if (k == '$') { app->last_op = 'S'; app->last_op_count = 1; op_change_to_eol(app); return; }
 	}
 	if (app->pending_y) {
 		app->pending_y = false;
@@ -718,46 +656,107 @@ static void process_normal(App *app, Ui *ui, int k) {
 	case ':': ui->cmdline = true; ui->cmdlen = 0; ui->cmd[0] = '\0'; return;
 	case '/': case '?': ui->cmdline = true; ui->cmdlen = 1; ui->cmd[0] = (char)k; ui->cmd[1] = '\0'; return;
 	case 'i': case KEY_INSERT: if (app->buf.kind == BUFFER_LAUNCHER) app->buf.kind = BUFFER_NORMAL; app->mode = MODE_INSERT; app_set_status_for(app, 2, "-- INSERT --"); return;
+	case 'I': move_line_start(app); if (app->buf.kind == BUFFER_LAUNCHER) app->buf.kind = BUFFER_NORMAL; app->mode = MODE_INSERT; app_set_status_for(app, 2, "-- INSERT --"); return;
 	case 'a': if (app->buf.cursor < app->buf.len) buffer_move_right(&app->buf); if (app->buf.kind == BUFFER_LAUNCHER) app->buf.kind = BUFFER_NORMAL; app->mode = MODE_INSERT; app_set_status_for(app, 2, "-- INSERT --"); return;
-	case 'j': case KEY_ARROW_DOWN: move_down(app); return;
-	case 'k': case KEY_ARROW_UP: move_up(app); return;
-	case 'h': case KEY_ARROW_LEFT: buffer_move_left(&app->buf); return;
-	case 'l': case KEY_ARROW_RIGHT: buffer_move_right(&app->buf); return;
+	case 'A': move_line_end(app); if (app->buf.kind == BUFFER_LAUNCHER) app->buf.kind = BUFFER_NORMAL; app->mode = MODE_INSERT; app_set_status_for(app, 2, "-- INSERT --"); return;
+	case 'v': app->mode = MODE_VISUAL; app->visual_start = app->buf.cursor; app->visual_line = false; app_set_status_for(app, 2, "-- VISUAL --"); return;
+	case 'V': app->mode = MODE_VISUAL; app->visual_start = app->buf.cursor; app->visual_line = true; app_set_status_for(app, 2, "-- VISUAL LINE --"); return;
+	case 'j': case KEY_ARROW_DOWN: for (int i = 0; i < n; i++) move_down(app); return;
+	case 'k': case KEY_ARROW_UP: for (int i = 0; i < n; i++) move_up(app); return;
+	case 'h': case KEY_ARROW_LEFT: for (int i = 0; i < n; i++) buffer_move_left(&app->buf); return;
+	case 'l': case KEY_ARROW_RIGHT: for (int i = 0; i < n; i++) buffer_move_right(&app->buf); return;
 	case '0': case KEY_HOME: move_line_start(app); return;
 	case '$': case KEY_END: move_line_end(app); return;
-	case 'w': move_word_next(app); return;
-	case 'b': move_word_prev(app); return;
+	case 'w': for (int i = 0; i < n; i++) move_word_next(app); return;
+	case 'b': for (int i = 0; i < n; i++) move_word_prev(app); return;
 	case 'g': g_pending_g = true; return;
 	case 'G': move_file_end(app); return;
-	case 'o': insert_newline_below(app); return;
-	case 'O': insert_newline_above(app); return;
+	case 'o': app->last_op = 'o'; app->last_op_count = 1; insert_newline_below(app); return;
+	case 'O': app->last_op = 'O'; app->last_op_count = 1; insert_newline_above(app); return;
 	case 'd': app->pending_d = true; return;
+	case 'c': app->pending_c = true; return;
 	case 'y': app->pending_y = true; return;
 	case 'x':
+		app->last_op = 'x';
+		app->last_op_count = n;
 		push_undo(app);
-		if (app->buf.cursor < app->buf.len) {
+		for (int i = 0; i < n && app->buf.cursor < app->buf.len; i++) {
 			size_t next = buffer_next_char_start(&app->buf, app->buf.cursor);
 			buffer_delete(&app->buf, next - app->buf.cursor);
-			sync_current_buffer(app);
 		}
+		sync_current_buffer(app);
 		return;
 	case 'X':
+		app->last_op = 'X';
+		app->last_op_count = n;
 		push_undo(app);
-		if (app->buf.cursor > 0) {
+		for (int i = 0; i < n && app->buf.cursor > 0; i++) {
 			size_t prev = buffer_prev_char_start(&app->buf, app->buf.cursor);
-			size_t n = app->buf.cursor - prev;
+			size_t del = app->buf.cursor - prev;
 			app->buf.cursor = prev;
-			buffer_delete(&app->buf, n);
+			buffer_delete(&app->buf, del);
+		}
+		sync_current_buffer(app);
+		return;
+	case 'p': app->last_op = 'p'; app->last_op_count = 1; put_after(app); return;
+	case '.':
+		if (app->last_op == 'D') { for (int i = 0; i < app->last_op_count; i++) op_delete_line(app); }
+		else if (app->last_op == 'W') { for (int i = 0; i < app->last_op_count; i++) op_delete_word(app); }
+		else if (app->last_op == '$') { op_delete_to_eol(app); }
+		else if (app->last_op == 'C') { op_change_line(app); }
+		else if (app->last_op == 'c') { op_change_word(app); }
+		else if (app->last_op == 'S') { op_change_to_eol(app); }
+		else if (app->last_op == 'x') {
+			push_undo(app);
+			for (int i = 0; i < app->last_op_count && app->buf.cursor < app->buf.len; i++) {
+				size_t next = buffer_next_char_start(&app->buf, app->buf.cursor);
+				buffer_delete(&app->buf, next - app->buf.cursor);
+			}
 			sync_current_buffer(app);
 		}
+		else if (app->last_op == 'p') { put_after(app); }
 		return;
-	case 'p': put_after(app); return;
 	case 'u': restore_snapshot(app, true); sync_current_buffer(app); return;
 	case CTRL_KEY('r'): restore_snapshot(app, false); sync_current_buffer(app); return;
 	case 'n': search_apply(app, app->search_dir ? app->search_dir : 1); return;
 	case 'N': search_apply(app, app->search_dir ? -app->search_dir : -1); return;
 	case KEY_PAGE_DOWN: page_down(app, ui); return;
 	case KEY_PAGE_UP: page_up(app, ui); return;
+	}
+}
+
+static char matching_close(char open) {
+	switch (open) {
+	case '(': return ')';
+	case '[': return ']';
+	case '{': return '}';
+	case '"': return '"';
+	case '\'': return '\'';
+	default: return 0;
+	}
+}
+
+static void insert_auto_indent(App *app) {
+	size_t ls = app->buf.cursor;
+	while (ls > 0 && app->buf.data[ls - 1] != '\n') ls--;
+	char indent[128];
+	size_t ilen = 0;
+	while (ls + ilen < app->buf.cursor && ilen + 2 < sizeof(indent) &&
+	       (app->buf.data[ls + ilen] == ' ' || app->buf.data[ls + ilen] == '\t')) {
+		indent[ilen] = app->buf.data[ls + ilen];
+		ilen++;
+	}
+	char prev = app->buf.cursor > 0 ? app->buf.data[app->buf.cursor - 1] : 0;
+	char next = app->buf.cursor < app->buf.len ? app->buf.data[app->buf.cursor] : 0;
+	bool extra = (prev == '{' || prev == ':' || prev == '(');
+	buffer_insert(&app->buf, "\n", 1);
+	if (ilen > 0) buffer_insert(&app->buf, indent, ilen);
+	if (extra) buffer_insert(&app->buf, "    ", 4);
+	if (prev == '{' && next == '}') {
+		size_t mid = app->buf.cursor;
+		buffer_insert(&app->buf, "\n", 1);
+		if (ilen > 0) buffer_insert(&app->buf, indent, ilen);
+		app->buf.cursor = mid;
 	}
 }
 
@@ -773,17 +772,45 @@ static void process_insert(App *app, int k) {
 			size_t next = buffer_next_char_start(&app->buf, app->buf.cursor);
 			if (next > app->buf.cursor) buffer_delete(&app->buf, next - app->buf.cursor);
 		} else if (app->buf.cursor > 0) {
-			size_t prev = buffer_prev_char_start(&app->buf, app->buf.cursor);
-			size_t n = app->buf.cursor - prev;
-			app->buf.cursor = prev;
-			buffer_delete(&app->buf, n);
+			char prev_c = app->buf.data[app->buf.cursor - 1];
+			char next_c = app->buf.cursor < app->buf.len ? app->buf.data[app->buf.cursor] : 0;
+			if (matching_close(prev_c) && matching_close(prev_c) == next_c) {
+				app->buf.cursor--;
+				buffer_delete(&app->buf, 2);
+			} else {
+				size_t prev = buffer_prev_char_start(&app->buf, app->buf.cursor);
+				size_t n = app->buf.cursor - prev;
+				app->buf.cursor = prev;
+				buffer_delete(&app->buf, n);
+			}
 		}
 		sync_current_buffer(app);
 		return;
 	}
+	if (k == '\r' || k == '\n') {
+		push_undo(app);
+		insert_auto_indent(app);
+		if (app->buf.kind == BUFFER_LAUNCHER) app->buf.kind = BUFFER_NORMAL;
+		sync_current_buffer(app);
+		return;
+	}
 	char ch = (char)k;
-	if (k == '\r') ch = '\n';
-	if (k == '\n' || k == '\r' || k == '\t' || (k >= 32 && k <= 126) || (k >= 128 && k <= 255)) {
+	if ((ch == ')' || ch == ']' || ch == '}' || ch == '"' || ch == '\'') &&
+	    app->buf.cursor < app->buf.len && app->buf.data[app->buf.cursor] == ch) {
+		buffer_move_right(&app->buf);
+		return;
+	}
+	char close = matching_close(ch);
+	if (close) {
+		push_undo(app);
+		char pair[2] = { ch, close };
+		buffer_insert(&app->buf, pair, 2);
+		app->buf.cursor--;
+		if (app->buf.kind == BUFFER_LAUNCHER) app->buf.kind = BUFFER_NORMAL;
+		sync_current_buffer(app);
+		return;
+	}
+	if (k == '\t' || (k >= 32 && k <= 126) || (k >= 128 && k <= 255)) {
 		push_undo(app);
 		buffer_insert(&app->buf, &ch, 1);
 		if (app->buf.kind == BUFFER_LAUNCHER) app->buf.kind = BUFFER_NORMAL;
@@ -818,13 +845,45 @@ static int run_external_shell(App *app, Ui *ui) {
 	return rc;
 }
 
+#define CMD_HIST_MAX 32
+static char g_cmd_hist[CMD_HIST_MAX][256];
+static int g_cmd_hist_len = 0;
+static int g_cmd_hist_pos = -1;
+
 static void process_cmdline(App *app, Ui *ui, int k) {
-	(void)app;
-	if (k == 27) { ui->cmdline = false; return; }
+	if (k == 27) { ui->cmdline = false; g_cmd_hist_pos = -1; return; }
 	if (k == '\r') {
 		ui->cmd[ui->cmdlen] = '\0';
+		if (ui->cmdlen > 0) {
+			if (g_cmd_hist_len < CMD_HIST_MAX) {
+				snprintf(g_cmd_hist[g_cmd_hist_len++], sizeof(g_cmd_hist[0]), "%s", ui->cmd);
+			} else {
+				memmove(g_cmd_hist, g_cmd_hist + 1, sizeof(g_cmd_hist[0]) * (CMD_HIST_MAX - 1));
+				snprintf(g_cmd_hist[CMD_HIST_MAX - 1], sizeof(g_cmd_hist[0]), "%s", ui->cmd);
+			}
+		}
+		g_cmd_hist_pos = -1;
 		run_command(app, ui->cmd);
 		ui->cmdline = false;
+		return;
+	}
+	if (k == KEY_ARROW_UP && g_cmd_hist_len > 0) {
+		if (g_cmd_hist_pos < 0) g_cmd_hist_pos = g_cmd_hist_len - 1;
+		else if (g_cmd_hist_pos > 0) g_cmd_hist_pos--;
+		snprintf(ui->cmd, sizeof(ui->cmd), "%s", g_cmd_hist[g_cmd_hist_pos]);
+		ui->cmdlen = strlen(ui->cmd);
+		return;
+	}
+	if (k == KEY_ARROW_DOWN && g_cmd_hist_pos >= 0) {
+		if (g_cmd_hist_pos + 1 < g_cmd_hist_len) {
+			g_cmd_hist_pos++;
+			snprintf(ui->cmd, sizeof(ui->cmd), "%s", g_cmd_hist[g_cmd_hist_pos]);
+			ui->cmdlen = strlen(ui->cmd);
+		} else {
+			g_cmd_hist_pos = -1;
+			ui->cmd[0] = '\0';
+			ui->cmdlen = 0;
+		}
 		return;
 	}
 	if (k == 127 || k == CTRL_KEY('h')) {
@@ -842,10 +901,59 @@ static void process_cmdline(App *app, Ui *ui, int k) {
 	}
 }
 
+static void process_visual(App *app, Ui *ui, int k) {
+	if (k == 27) {
+		app->mode = MODE_NORMAL;
+		app_set_status_for(app, 2, "");
+		return;
+	}
+	switch (k) {
+	case 'j': case KEY_ARROW_DOWN: move_down(app); return;
+	case 'k': case KEY_ARROW_UP: move_up(app); return;
+	case 'h': case KEY_ARROW_LEFT: buffer_move_left(&app->buf); return;
+	case 'l': case KEY_ARROW_RIGHT: buffer_move_right(&app->buf); return;
+	case '0': case KEY_HOME: move_line_start(app); return;
+	case '$': case KEY_END: move_line_end(app); return;
+	case 'w': move_word_next(app); return;
+	case 'b': move_word_prev(app); return;
+	case 'G': move_file_end(app); return;
+	case KEY_PAGE_DOWN: page_down(app, ui); return;
+	case KEY_PAGE_UP: page_up(app, ui); return;
+	case 'V': app->visual_line = !app->visual_line; app_set_status_for(app, 2, app->visual_line ? "-- VISUAL LINE --" : "-- VISUAL --"); return;
+	case 'y': {
+		size_t s = 0, e = 0;
+		visual_range(app, &s, &e);
+		yank_range(app, s, e);
+		app->mode = MODE_NORMAL;
+		app_set_status(app, "yanked %zu bytes", e - s);
+		return;
+	}
+	case 'd': case 'x': {
+		size_t s = 0, e = 0;
+		visual_range(app, &s, &e);
+		yank_range(app, s, e);
+		delete_range(app, s, e);
+		app->mode = MODE_NORMAL;
+		app_set_status_for(app, 2, "");
+		return;
+	}
+	case 'c': {
+		size_t s = 0, e = 0;
+		visual_range(app, &s, &e);
+		yank_range(app, s, e);
+		delete_range(app, s, e);
+		app->mode = MODE_INSERT;
+		app_set_status_for(app, 2, "-- INSERT --");
+		return;
+	}
+	}
+}
+
 void editor_process_key(App *app, Ui *ui, int k) {
 	if (k == KEY_NULL) return;
 	if (ui->cmdline) process_cmdline(app, ui, k);
 	else if (app->mode == MODE_INSERT) process_insert(app, k);
+	else if (app->mode == MODE_VISUAL) process_visual(app, ui, k);
 	else process_normal(app, ui, k);
 	if (app->run_terminal || app->run_shell) run_external_shell(app, ui);
 }

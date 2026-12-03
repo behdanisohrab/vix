@@ -24,12 +24,19 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 
+	bool need_render = true;
 	while (app.running) {
 		lisp_runtime_poll(&app);
-		ui_refresh_size(&ui);
-		ui_render(&app, &ui);
+		if (need_render) {
+			ui_refresh_size(&ui);
+			ui_render(&app, &ui);
+			need_render = false;
+		}
 		int k = ui_read_key();
-		editor_process_key(&app, &ui, k);
+		if (k != KEY_NULL) {
+			editor_process_key(&app, &ui, k);
+			need_render = true;
+		}
 	}
 
 	ui_shutdown(&ui);

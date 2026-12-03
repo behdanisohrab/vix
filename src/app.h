@@ -27,10 +27,16 @@ typedef struct App {
 	Mode mode;
 	bool running;
 	bool show_line_numbers;
+	bool relative_line_numbers;
 	int quit_guard;
 	bool pending_d;
 	bool pending_y;
 	bool pending_c;
+	int count;
+	int last_op;
+	int last_op_count;
+	size_t visual_start;
+	bool visual_line;
 	char *yank;
 	size_t yank_len;
 	char search[128];

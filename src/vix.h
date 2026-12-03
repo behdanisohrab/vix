@@ -45,6 +45,9 @@ void editor_process_key(App *app, Ui *ui, int k);
 void editor_cursor_row_col(const App *app, size_t *row, size_t *col);
 void editor_ensure_cursor_visible(const App *app, Ui *ui);
 int editor_line_no_width(const App *app);
+bool editor_open_file(App *app, const char *path);
+bool editor_open_generated(App *app, const char *title, const char *text, BufferKind kind);
+void editor_switch_prev_buffer(App *app);
 
 bool ui_init(Ui *ui);
 void ui_shutdown(Ui *ui);

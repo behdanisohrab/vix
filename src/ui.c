@@ -96,30 +96,36 @@ int ui_read_key(void) {
 }
 
 static void draw_welcome(const App *app, const Ui *ui, size_t screen_row, size_t file_rows) {
-	const char *lines[] = {
-		"+---------------------------- vix launcher ----------------------------+",
-		"|                                                                      |",
-		"|  [e] Edit file         [b] Browse files      [a] About              |",
-		"|  [t] Terminal          [q] Quit              [:] Command line        |",
-		"|                                                                      |",
-		"|  Tip: :help for motions/operators and command list                   |",
-		"|                                                                      |",
-		"+----------------------------------------------------------------------+",
+	typedef struct { const char *vis; const char *styled; } WelcomeLine;
+	const WelcomeLine lines[] = {
+		{ "vix - Vi eXtended",               "\x1b[1;37mvix\x1b[0m \x1b[90m-\x1b[39m Vi eXtended" },
+		{ "",                                "" },
+		{ "version 0.1.0 (Lisp-configured)", "\x1b[90mversion 0.1.0 (Lisp-configured)\x1b[39m" },
+		{ "by Sohrab Behdani",               "\x1b[90mby Sohrab Behdani\x1b[39m" },
+		{ "",                                "" },
+		{ "type  :e <file>   to edit a file",    "type  \x1b[36m:e <file>\x1b[39m   to edit a file" },
+		{ "type  :browse     to browse files",   "type  \x1b[36m:browse\x1b[39m     to browse files" },
+		{ "type  :help       for keybindings",   "type  \x1b[36m:help\x1b[39m       for keybindings" },
+		{ "type  :q          to exit",           "type  \x1b[36m:q\x1b[39m          to exit" },
 	};
 	size_t line_count = sizeof(lines) / sizeof(lines[0]);
 	if (app->buf.kind != BUFFER_LAUNCHER) return;
-	size_t start_row = file_rows / 4;
-	if (screen_row < start_row || screen_row >= start_row + line_count) {
+	size_t start_row = file_rows > line_count ? (file_rows - line_count) / 2 : 0;
+	write(STDOUT_FILENO, "\x1b[34m~\x1b[39m", 11);
+	if (screen_row < start_row || screen_row >= start_row + line_count) return;
+
+	const WelcomeLine *wl = &lines[screen_row - start_row];
+	int vlen = (int)strlen(wl->vis);
+	if (vlen == 0 || ui->cols <= 4) return;
+	if (vlen > ui->cols - 2) {
 		write(STDOUT_FILENO, " ", 1);
+		write(STDOUT_FILENO, wl->vis, (size_t)(ui->cols - 2));
 		return;
 	}
-	const char *msg = lines[screen_row - start_row];
-	int len = (int)strlen(msg);
-	if (len > ui->cols) len = ui->cols;
-	int pad = (ui->cols - len) / 2;
-	if (pad > 0) { write(STDOUT_FILENO, " ", 1); pad--; }
+	int pad = (ui->cols - vlen) / 2;
+	if (pad > 1) pad--;
 	while (pad-- > 0) write(STDOUT_FILENO, " ", 1);
-	write(STDOUT_FILENO, msg, (size_t)len);
+	write(STDOUT_FILENO, wl->styled, strlen(wl->styled));
 }
 
 static const char *mode_color(Mode m) {
@@ -155,15 +161,27 @@ static void draw_rows(App *app, Ui *ui) {
 
 		if (gutter > 0) {
 			char ln[32];
-			snprintf(ln, sizeof(ln), "%*zu ", gutter - 1, current_row + 1);
-			write(STDOUT_FILENO, "\x1b[90m", 5);
+			size_t disp = current_row + 1;
+			if (app->relative_line_numbers && current_row != cursor_row) {
+				disp = current_row > cursor_row ? current_row - cursor_row : cursor_row - current_row;
+			}
+			snprintf(ln, sizeof(ln), "%*zu ", gutter - 1, disp);
+			write(STDOUT_FILENO, focused ? "\x1b[33m" : "\x1b[90m", 5);
 			write(STDOUT_FILENO, ln, strlen(ln));
 			write(STDOUT_FILENO, "\x1b[39m", 5);
 		}
 
 		size_t line_start = i;
 		while (i < app->buf.len && app->buf.data[i] != '\n') i++;
+		bool vis_hl = false;
+		if (app->mode == MODE_VISUAL) {
+			size_t va = app->visual_start, vb = app->buf.cursor;
+			if (va > vb) { size_t t = va; va = vb; vb = t; }
+			if (i >= va && line_start <= vb) vis_hl = true;
+		}
+		if (vis_hl) write(STDOUT_FILENO, "\x1b[48;5;238m", 11);
 		syntax_render_line(app->buf.data + line_start, i - line_start, ui->cols - gutter);
+		if (vis_hl) write(STDOUT_FILENO, "\x1b[49m", 5);
 		if (i < app->buf.len && app->buf.data[i] == '\n') i++;
 		if (focused) write(STDOUT_FILENO, "\x1b[0m", 4);
 		write(STDOUT_FILENO, "\x1b[K\r\n", 6);
