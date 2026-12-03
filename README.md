@@ -1,86 +1,45 @@
-# vix (Vi eXtended)
+# vix
 
-`vix` is a modernized vi-style terminal editor.
+`vix` (Vi eXtended) is a lightweight, vi-inspired terminal text editor written in C11 and configured with an embedded Lisp runtime.
 
-## Architecture (modular)
+It keeps the modal editing model of `vi`—Normal, Insert, Visual, and Command-line modes, counts, operators (`dd`, `dw`, `d$`, `cc`, `cw`, `c$`, `yy`), `.` repeat, undo/redo, auto-indent, and auto-brackets—while staying small, dependency-free, and fast to build.
 
-- `src/main.c`: program orchestration
-- `src/editor.c`: vi workflow state, motions, modes, commands
-- `src/ui.c`: terminal raw mode, input decoding, rendering
-- `src/syntax.c`: syntax highlighting renderer
-- `src/lisp_runtime.c`: Lisp config/plugin runtime and events
-- `src/buffer.c`, `src/command.c`, `src/keymap.c`: core subsystems
-
-## Build
+## Building
 
 ```sh
 make
+./vix [file]
 ```
 
-Choose compiler/libc toolchain (writes `config.mk`):
+You can also target a specific toolchain or minimal build profile using `./configure`:
 
 ```sh
-./configure gnu
-./configure musl
-./configure diet
-make
-```
-
-Enable beta async compile flag:
-
-```sh
-./configure gnu --beta-async=1
-make
-```
-
-For low-end/minimal distros:
-
-```sh
+./configure gnu          # or: musl, diet
 ./configure musl --profile=minimal
 make
 ```
 
-## Run
+## Configuration
 
-```sh
-./vix [file]
-```
+`vix` loads Lisp configuration files on startup in the following order:
 
-## Lisp runtime
-
-Init files are loaded in order:
 1. `./lisp/init.lisp`
 2. `$HOME/.config/vix/init.lisp`
 3. `$VIX_INIT`
 
-Builtins:
-- `(editor-message text)`
-- `(editor-command name args)`
-- `(editor-set-git-status text)`
-- `(events-subscribe event fn)`
-- `(events-emit event arg)`
-- `(plugin-register name value)`
-- `(plugin-get name)`
-- `(plugin-count)`
-- `(plugin-load path)`
-- `(plugin-register-hook hook-name fn)` where hook names are `on_open`, `on_write_pre`, `on_write_post`, `on_key`
-- `(plugin-autoload dir)` loads `*.lisp`
-- `(str ...)` concatenate values as a string
-- `(str-contains haystack needle)`
-- `(shell command)` capture command stdout
-- `(editor-buffer-path)`
-- `(git-status path?)` returns `git:<branch> [clean|dirty]` or empty string
-- `(vix-version)`
+Example `init.lisp`:
 
-Notes:
-- Status bar git info is plugin-driven (see `lisp/plugins/git.lisp`).
-- Language detection handles common filenames (`Makefile`, `Dockerfile`, `CMakeLists.txt`, dotfiles) in addition to extensions.
+```lisp
+(editor-set-option "number" true)
+(editor-set-option "relativenumber" true)
 
-Special forms:
-- `(def name expr)`
-- `(fn (args...) body...)`
-- `(do expr...)`
-- `(if cond then else)`
+(plugin-autoload "lisp/plugins")
+(def git (plugin-get "git"))
+(if git (git))
+```
 
-Optional key hook:
-- define `(def vix-on-key (fn (key) ...))` and return truthy to consume input.
+Available editor builtins include `editor-message`, `editor-command`, `editor-set-option`, `editor-get-option`, `editor-buffer-path`, `editor-set-git-status`, `events-subscribe`, `events-emit`, `plugin-register`, `plugin-get`, `plugin-load`, `plugin-autoload`, `plugin-register-hook`, `git-status`, and `shell`.
+
+## License
+
+BSD-3-Clause
