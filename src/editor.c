@@ -441,6 +441,27 @@ void editor_switch_prev_buffer(App *app) {
 
 static bool cmd_browse(App *app, const char *args) { return browser_open(app, args); }
 
+static bool cmd_mkdir(App *app, const char *args) {
+	if (!args || !args[0]) return false;
+	if (mkdir(args, 0755) != 0) { app_set_status(app, "mkdir failed: %s", strerror(errno)); return false; }
+	app_set_status(app, "created dir: %s", args);
+	return true;
+}
+static bool cmd_rm(App *app, const char *args) {
+	if (!args || !args[0]) return false;
+	if (remove(args) != 0) { app_set_status(app, "rm failed: %s", strerror(errno)); return false; }
+	app_set_status(app, "removed: %s", args);
+	return true;
+}
+static bool cmd_mv(App *app, const char *args) {
+	if (!args || !args[0]) return false;
+	char src[256], dst[256];
+	if (sscanf(args, "%255s %255s", src, dst) != 2) { app_set_status(app, "usage: mv <src> <dst>"); return false; }
+	if (rename(src, dst) != 0) { app_set_status(app, "mv failed: %s", strerror(errno)); return false; }
+	app_set_status(app, "renamed %s -> %s", src, dst);
+	return true;
+}
+
 static bool register_defaults(void) {
 	return commands_register((Command){"q", "Quit", cmd_quit}) &&
 	       commands_register((Command){"q!", "Quit without saving", cmd_quit_force}) &&
@@ -460,6 +481,9 @@ static bool register_defaults(void) {
 	       commands_register((Command){"set nonumber", "Hide line numbers", cmd_set_nonumber}) &&
 	       commands_register((Command){"set relativenumber", "Show relative line numbers", cmd_set_relativenumber}) &&
 	       commands_register((Command){"set norelativenumber", "Hide relative line numbers", cmd_set_norelativenumber}) &&
+	       commands_register((Command){"mkdir", "Create directory", cmd_mkdir}) &&
+	       commands_register((Command){"rm", "Remove file or empty directory", cmd_rm}) &&
+	       commands_register((Command){"mv", "Rename/move file", cmd_mv}) &&
 	       commands_register((Command){"help", "Show quick help", cmd_help});
 }
 
@@ -659,8 +683,9 @@ static void process_normal(App *app, Ui *ui, int k) {
 	case 'I': move_line_start(app); if (app->buf.kind == BUFFER_LAUNCHER) app->buf.kind = BUFFER_NORMAL; app->mode = MODE_INSERT; app_set_status_for(app, 2, "-- INSERT --"); return;
 	case 'a': if (app->buf.cursor < app->buf.len) buffer_move_right(&app->buf); if (app->buf.kind == BUFFER_LAUNCHER) app->buf.kind = BUFFER_NORMAL; app->mode = MODE_INSERT; app_set_status_for(app, 2, "-- INSERT --"); return;
 	case 'A': move_line_end(app); if (app->buf.kind == BUFFER_LAUNCHER) app->buf.kind = BUFFER_NORMAL; app->mode = MODE_INSERT; app_set_status_for(app, 2, "-- INSERT --"); return;
-	case 'v': app->mode = MODE_VISUAL; app->visual_start = app->buf.cursor; app->visual_line = false; app_set_status_for(app, 2, "-- VISUAL --"); return;
-	case 'V': app->mode = MODE_VISUAL; app->visual_start = app->buf.cursor; app->visual_line = true; app_set_status_for(app, 2, "-- VISUAL LINE --"); return;
+	case 'v': app->mode = MODE_VISUAL; app->visual_start = app->buf.cursor; app->visual_line = false; app->visual_block = false; app_set_status_for(app, 2, "-- VISUAL --"); return;
+	case 'V': app->mode = MODE_VISUAL; app->visual_start = app->buf.cursor; app->visual_line = true; app->visual_block = false; app_set_status_for(app, 2, "-- VISUAL LINE --"); return;
+	case CTRL_KEY('v'): app->mode = MODE_VISUAL; app->visual_start = app->buf.cursor; app->visual_line = false; app->visual_block = true; app_set_status_for(app, 2, "-- VISUAL BLOCK --"); return;
 	case 'j': case KEY_ARROW_DOWN: for (int i = 0; i < n; i++) move_down(app); return;
 	case 'k': case KEY_ARROW_UP: for (int i = 0; i < n; i++) move_up(app); return;
 	case 'h': case KEY_ARROW_LEFT: for (int i = 0; i < n; i++) buffer_move_left(&app->buf); return;
@@ -722,6 +747,12 @@ static void process_normal(App *app, Ui *ui, int k) {
 	case 'N': search_apply(app, app->search_dir ? -app->search_dir : -1); return;
 	case KEY_PAGE_DOWN: page_down(app, ui); return;
 	case KEY_PAGE_UP: page_up(app, ui); return;
+	default:
+		if (k > 0 && k < 128) {
+			const char *bound = keymap_lookup(MODE_NORMAL, (char)k);
+			if (bound) run_command(app, bound);
+		}
+		return;
 	}
 }
 
@@ -883,6 +914,18 @@ static void process_cmdline(App *app, Ui *ui, int k) {
 			g_cmd_hist_pos = -1;
 			ui->cmd[0] = '\0';
 			ui->cmdlen = 0;
+		}
+		return;
+	}
+	if (k == '\t' && ui->cmdlen > 0 && ui->cmd[0] != '/' && ui->cmd[0] != '?') {
+		size_t n = 0;
+		const Command *cmds = commands_all(&n);
+		for (size_t i = 0; i < n; i++) {
+			if (strncmp(cmds[i].name, ui->cmd, ui->cmdlen) == 0) {
+				snprintf(ui->cmd, sizeof(ui->cmd), "%s", cmds[i].name);
+				ui->cmdlen = strlen(ui->cmd);
+				return;
+			}
 		}
 		return;
 	}

@@ -37,6 +37,7 @@ typedef struct App {
 	int last_op_count;
 	size_t visual_start;
 	bool visual_line;
+	bool visual_block;
 	char *yank;
 	size_t yank_len;
 	char search[128];

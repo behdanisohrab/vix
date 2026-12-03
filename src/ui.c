@@ -202,6 +202,17 @@ static void draw_status(App *app, Ui *ui) {
 	} else {
 		snprintf(right, sizeof(right), " %s | %zu,%zu ", mode_name(app->mode), row + 1, col + 1);
 	}
+	if (app->search[0]) {
+		size_t matches = 0, slen = strlen(app->search);
+		const char *p = app->buf.data;
+		while (slen > 0 && (p = strstr(p, app->search)) != NULL) {
+			matches++;
+			p += slen;
+		}
+		char mbuf[32];
+		snprintf(mbuf, sizeof(mbuf), "[%zu matches] ", matches);
+		strncat(right, mbuf, sizeof(right) - strlen(right) - 1);
+	}
 
 	const char *mc = mode_color(app->mode);
 	write(STDOUT_FILENO, mc, strlen(mc));

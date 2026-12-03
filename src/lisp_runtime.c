@@ -8,6 +8,7 @@
 
 #include "app.h"
 #include "command.h"
+#include "keymap.h"
 #include "vix.h"
 
 #include <ctype.h>
@@ -428,6 +429,22 @@ static Value *b_editor_set_git_status(Runtime *rt, Value **args, int argc) {
 	return v_nil();
 }
 
+static Value *b_keymap_set(Runtime *rt, Value **args, int argc) {
+	(void)rt;
+	if (argc < 3) return v_bool(0);
+	char tmp_mode[32], tmp_key[16], tmp_cmd[128];
+	const char *m = value_to_cstr(args[0], tmp_mode, sizeof(tmp_mode));
+	const char *k = value_to_cstr(args[1], tmp_key, sizeof(tmp_key));
+	const char *cmd = value_to_cstr(args[2], tmp_cmd, sizeof(tmp_cmd));
+	if (!k[0] || !cmd[0]) return v_bool(0);
+	Mode mode = MODE_NORMAL;
+	if (strcmp(m, "insert") == 0) mode = MODE_INSERT;
+	else if (strcmp(m, "visual") == 0) mode = MODE_VISUAL;
+	char *cmd_copy = xstrdup(cmd);
+	if (!cmd_copy) return v_bool(0);
+	return v_bool(keymap_register((KeyBinding){ mode, k[0], cmd_copy }));
+}
+
 static Value *b_editor_set_option(Runtime *rt, Value **args, int argc) {
 	if (argc < 2) return v_bool(0);
 	char tmp_name[64];
@@ -751,6 +768,7 @@ static void bind_builtins(Runtime *rt) {
 	env_set(rt->global, "editor-set-git-status", v_builtin(b_editor_set_git_status));
 	env_set(rt->global, "editor-set-option", v_builtin(b_editor_set_option));
 	env_set(rt->global, "editor-get-option", v_builtin(b_editor_get_option));
+	env_set(rt->global, "keymap-set", v_builtin(b_keymap_set));
 	env_set(rt->global, "events-subscribe", v_builtin(b_events_subscribe));
 	env_set(rt->global, "events-emit", v_builtin(b_events_emit));
 	env_set(rt->global, "plugin-register", v_builtin(b_plugin_register));
